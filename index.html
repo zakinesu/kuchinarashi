@@ -304,6 +304,7 @@ mark{padding:0 4px}
 <script src="data.js"></script>
 <script src="ja-index.js"></script>
 <script src="track-index.js"></script>
+<script src="en-index.js"></script>
 
 <script>
 /* ---------- 教材：Slackで実際に書いた文 → 口で言う文 ---------- */
@@ -510,10 +511,15 @@ function jaUnlock(){if(!jaEl||!hasJA||jaSrc)return;jaSrc='ja6.mp4';jaEl.muted=tr
   const p=jaEl.play();if(p&&p.then)p.then(()=>{if(!jaUsed){jaEl.pause();jaEl.muted=false}},()=>{if(!jaUsed)jaEl.muted=false})}
 let jaUsed=false;
 const jaUrl={},jaBuf={},jaPcm={};let jaWA=false,jaCtx=null,jaNode=null;
-function jaLoad(cat){return jaUrl[cat]||(jaUrl[cat]=fetch('ja'+cat+'.mp4').then(r=>{if(!r.ok)throw new Error('load');return r.arrayBuffer()})
+const jaLRU=[];
+function jaLoad(cat){if(cat.startsWith('en_')){const i=jaLRU.indexOf(cat);if(i>=0)jaLRU.splice(i,1);jaLRU.push(cat);
+    while(jaLRU.length>10){const o=jaLRU.shift(),u=jaUrl[o];if(u)u.then(x=>URL.revokeObjectURL(x),()=>{});delete jaUrl[o];delete jaBuf[o];delete jaPcm[o]}}
+  return jaUrl[cat]||(jaUrl[cat]=fetch(cat+'.mp4').then(r=>{if(!r.ok)throw new Error('load');return r.arrayBuffer()})
   .then(b=>{jaBuf[cat]=b;return URL.createObjectURL(new Blob([b],{type:'audio/mp4'}))}).catch(e=>{delete jaUrl[cat];throw e}))}
-function jaPre(w){if(w&&JA[w.id]&&S.jv===''&&!jaBad)jaLoad(JA[w.id][0]).catch(()=>{})}
-function playJa(id){const e=JA[id];if(!e||!jaEl||jaBad)return null;jaUsed=true;const my=++jaTok;
+function jaPre(w){if(!w)return;if(JA[w.id]&&S.jv===''&&!jaBad)jaLoad('ja'+JA[w.id][0]).catch(()=>{});
+  if(EN&&!jaBad)[w.key,w.en].forEach(t=>{const e=enClip(t);if(e)jaLoad(e[0]).catch(()=>{})})}
+function playJa(id){const j=JA[id];return j?playClip(['ja'+j[0],j[1],j[2]]):null}
+function playClip(e){if(!e||!jaEl||jaBad)return null;jaUsed=true;const my=++jaTok;
   return (async()=>{let url;try{url=await jaLoad(e[0])}catch(x){return 'none'}
     if(my!==jaTok)return 'stop';
     if(!jaWA){const r=await playEl(url,e,my);if(r!=='none')return r;if(my!==jaTok)return 'stop'}
@@ -536,6 +542,16 @@ function playEl(src,e,my){const rate=Math.min(2,Math.max(.5,S.rate||1)),stopAt=e
     jaEl.onerror=()=>{jaWA=true;end('none')};
     to=setTimeout(()=>end(my===jaTok?'none':'stop'),9000);
     if(jaSrc!==src||jaEl.readyState<1){jaSrc=src;jaEl.src=src;jaEl.addEventListener('loadedmetadata',start,{once:true});jaEl.load()}else start()})}
+/* 英語の録音：単語・例文・会話のセリフ・質問を録音してあり、文字列のハッシュで引く。録音がある文は必ず音が出る */
+const EN=(typeof window!=='undefined'&&window.KN_EN&&window.KN_EN.c)?window.KN_EN:null;let enTok=0;
+function enH(t){let x=0x811c9dc5;t=String(t).trim();for(let i=0;i<t.length;i++){x^=t.charCodeAt(i);x=Math.imul(x,0x01000193)>>>0}return ('0000000'+x.toString(16)).slice(-8)}
+function enClip(t){if(!EN||!t)return null;const e=EN.c[enH(t)];return e?[EN.f[e[0]],e[1],e[2]]:null}
+async function playEn(lines){const my=++enTok;
+  for(let i=0;i<lines.length;i++){if(my!==enTok)return 'stop';
+    const p=playClip(enClip(lines[i].text));if(!p)return 'none';
+    if(lineCb)lineCb(lines[i].id);const a=await p;if(a!=='ok')return my!==enTok?'stop':a;
+    if(i<lines.length-1)await new Promise(r=>setTimeout(r,350/Math.max(.5,S.rate||1)))}
+  return my===enTok?'ok':'stop'}
 /* バックグラウンド再生：テーマごとに「日本語→英語→フレーズ」をつないだ長い音声を、音楽のように流す（画面を消しても続けるため） */
 const TR=(typeof window!=='undefined'&&window.KN_TR)||{},BGC=CATORD.filter(c=>TR[c]),bgEl=typeof Audio!=='undefined'?new Audio():null;
 let bgCat=-1,bgLast='',bgWM=null,bgSaved=0;
@@ -578,18 +594,23 @@ function jaVoices(){try{return speechSynthesis.getVoices().filter(v=>/^ja/i.test
 function jaVoice(){const vs=jaVoices();return vs.find(v=>v.name===S.jv)||vs[0]||null}
 function jvCtl(){const vs=devOK()?jaVoices():[],o=(v,t)=>`<option value="${esc(v)}"${S.jv===v?' selected':''}>${esc(t)}</option>`;
   return `<select id="jv" aria-label="日本語の声">${o('',hasJA&&!jaBad?'No.7（アナウンス）の声・おすすめ':'自動（この端末でいちばん自然な声）')}${vs.map(v=>o(v.name,v.name+(jvScore(v)>=4?'（高品質）':''))).join('')}${cap.tts?o('__claude','Claudeの声'):''}</select>`}
-async function speakLines(lines){const r=S.rate||1;let dev=devOK();if(bgEl&&!bgEl.paused)bgEl.pause();
+async function speakLines(lines){if(bgEl&&!bgEl.paused)bgEl.pause();enTok++;
+  const rec=!!EN&&!!jaEl&&!jaBad&&lines.length>0&&lines.every(l=>l.lang==='en'&&enClip(l.text)),claude=!!cap.tts&&!ttsLimited&&(S.rate||1)<=1.5;
+  if(rec&&!claude){const a=await playEn(lines);if(a!=='none')return a}
+  const a=await speakLines0(lines,rec);
+  return a==='none'&&rec?playEn(lines):a}
+async function speakLines0(lines,rec){const r=S.rate||1;let dev=devOK();
   if(S.jv===''&&lines.length===1&&lines[0].lang==='ja'&&lines[0].clip){const c=playJa(lines[0].clip);if(c){const a=await c;if(a!=='none')return a}}
   if(dev&&S.jv!=='__claude'&&lines.every(l=>l.lang==='ja')){const a=await devSpeak(lines);if(a!=='none')return a;dev=devOK()}
   if(cap.tts&&!(r>1.5&&dev)&&!ttsLimited){
     return cap.tts.speak(lines.map(l=>({text:String(l.text).slice(0,1900),language:l.lang,id:l.id,voice:l.voice})),{rate:Math.min(1.5,Math.max(.7,r))}).then(()=>'ok',e=>{const c=e&&e.code;
       if(c==='not_granted'||c==='unavailable'){cap.tts=null;ttsOff=true;applyCaps();return 'none'}
-      if(c==='rate_limited'){ttsLimited=true;setTimeout(()=>{ttsLimited=false},60000);return dev?devSpeak(lines):'none'}
+      if(c==='rate_limited'){ttsLimited=true;setTimeout(()=>{ttsLimited=false},60000);return dev&&!rec?devSpeak(lines):'none'}
       if(c==='stopped'||c==='busy'||c==='no_gesture')return 'stop';
       return 'none'})}
   return dev?devSpeak(lines):Promise.resolve('none')}
 function say(text){if(!text)return;lineCb=null;speakLines([{text,lang:'en',id:'x'}])}
-function stopSpeech(){devTok++;jaTok++;try{if(jaEl)jaEl.pause();if(jaNode){jaNode.stop();jaNode=null}}catch(e){}try{if('speechSynthesis' in window)speechSynthesis.cancel()}catch(e){} if(cap.tts&&cap.tts.active())cap.tts.stop().catch(()=>{})}
+function stopSpeech(){devTok++;jaTok++;enTok++;try{if(jaEl)jaEl.pause();if(jaNode){jaNode.stop();jaNode=null}}catch(e){}try{if('speechSynthesis' in window)speechSynthesis.cancel()}catch(e){} if(cap.tts&&cap.tts.active())cap.tts.stop().catch(()=>{})}
 const fmt=x=>'×'+(x===0.75||x===1.25?x.toFixed(2):x.toFixed(1));
 function speedCtl(){return `<div class="speed" role="group" aria-label="音声の速さ"><span class="sub">速さ</span>${SPEEDS.map(x=>`<button data-act="speed" data-x="${x}" aria-pressed="${S.rate===x}">${fmt(x)}</button>`).join('')}</div>`}
 function setSpeed(x){S.rate=x;save();document.querySelectorAll('.speed button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.x===x)));
@@ -616,9 +637,9 @@ function applyCaps(){document.body.classList.toggle('has-dict',!!cap.dict);docum
   const e=$('#env');if(e)e.textContent=envText();const j=$('#jv');if(j)j.outerHTML=jvCtl()}
 function envText(){if(!capsKnown)return '音声とAIの機能を確認しています。';
   return (cap.dict?'マイクボタンで音声入力できます。':'この端末ではマイクボタンが出ません。入力欄をタップし、キーボードのマイク（英語キーボード）で話すと文字になります。')+
-  ' 読み上げは'+(cap.tts?'Claudeの音声（×1.5まで）'+(devOK()?'、×2.0は端末の音声':''):(devOK()?'端末の音声':'利用できません'))+'。'+
+  ' 読み上げは'+(cap.tts?'Claudeの音声（×1.5まで）'+(EN?'、×2.0は録音した音声':devOK()?'、×2.0は端末の音声':''):(EN?'単語・例文・会話は録音した音声（必ず音が出ます）':devOK()?'端末の音声':'利用できません'))+'。'+
   ' AI添削は'+(cap.sample?'使えます。':'使えません。')+' 学習記録は'+(cloud?'アカウントに保存され、どの端末でも続きから始められます。':'この端末に保存されます。')}
-function aiErr(e){const c=e&&e.code;
+function aiErr(e){const c=e&&e.code;if(e&&e.kn)return e.message;
   if(['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'].includes(c)){cap.sample=null;applyCaps();return 'AI添削はこの画面では使えません。自己評価で進めてください。'}
   if(c==='rate_limited')return '利用上限に達しました。少し時間をおいてから、もう一度押してください。';
   if(c==='session_expired')return 'サインインし直してから、もう一度押してください。';
@@ -683,6 +704,7 @@ function home(){
     <div><b>${solid}</b><span class="sub">定着した表現</span></div>
     <div><b>${S.spoken}</b><span class="sub">声に出した回数</span></div>
   </section>
+  ${window.KN_WEB?window.KN_WEB.card():''}
   <p class="sub" id="env">${esc(envText())}</p>`}
 
 /* ----- 単語：日本語 → 英語 → フレーズ ----- */
@@ -870,7 +892,7 @@ function talk(id){
     V().innerHTML=`<section class="sec"><h1 class="hd"><i>Conversations</i>会話</h1><p class="sub">${talkTab==='ex'?'実際の場面の短い会話です。あなたのセリフを、日本語を見て英語で言います。':'相手役のAIと自由に話します。終わると会話全体を添削します。'}</p></section>
     <div class="seg two" role="tablist"><button role="tab" aria-selected="${talkTab==='ex'}" data-act="ttab" data-t="ex">会話例で練習</button><button role="tab" aria-selected="${talkTab==='ai'}" data-act="ttab" data-t="ai">AIと自由に話す</button></div>
     ${talkTab==='ex'?(TALKS.length?grp('work','仕事')+grp('life','生活'):'<p class="sub">会話例を読み込めませんでした。ページを再読み込みしてください。</p>')
-    :`<p class="sub no-ai">AIとの会話は、このWeb版では使えません（Claudeの中で開く版だけの機能です）。</p>
+    :`<p class="sub no-ai">AIとの会話は、ホームの「AI添削の設定」でAPIキーを保存すると使えます。</p>
     <div class="list">${SCN.map((x,i)=>`<button class="pick" style="--tcol:${cols[i%cols.length]}" data-act="talk" data-s="${x[0]}"><span class="chip">${ic('forum',1)}</span><span><b>${esc(x[1])}</b><span class="sub">${esc(x[2])}</span></span>${ic('chevron_right')}</button>`).join('')}</div>`}`;return}
   G=null;
   T={s,turns:[],busy:false,n:0,rules:'You are role-playing so a Japanese learner can practice spoken English. '+s[3]+' Rules: stay in character; use natural, casual spoken English at normal native level; keep every reply to 1-3 short sentences and end with a question or prompt that keeps him talking; never correct his English during the conversation; his messages come from speech-to-text, so ignore punctuation slips. Start now with your opening line only.'};
@@ -879,7 +901,7 @@ function talk(id){
   <article class="card">
     <p class="sub">${esc(s[2])}。<span class="need-ai">話し終えたらマイクをもう一度押すと送信されます。</span></p>
     <div class="log" id="log" aria-live="polite"></div>
-    <p class="sub no-ai">会話の練習は、このWeb版では使えません（Claudeの中で開く版だけの機能です）。</p>
+    <p class="sub no-ai">会話の練習は、ホームの「AI添削の設定」でAPIキーを保存すると使えます。</p>
     <div id="tout"></div>
     <button class="out need-ai" data-act="tend">会話を終えて添削を受ける</button>
   </article>
